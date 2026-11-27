@@ -12,7 +12,7 @@ final class SystemServer {
     private static Context sContext;
     private static Object sWmInternal;
     private static Method sImeHeight;
-    private static boolean sImeLookupFailed;
+    private static boolean sImeLookupWarned;
 
     static synchronized Context context() {
         if (sContext != null) {
@@ -39,11 +39,11 @@ final class SystemServer {
         return pm != null && pm.isInteractive();
     }
 
-    /** True when the software keyboard is on screen; failures are treated as visible. */
+    /**
+     * True when the software keyboard is on screen. The OEM gate re-checks IME state after
+     * our hook, so a failed lookup must not permanently block shortcuts outside the home app.
+     */
     static synchronized boolean isImeVisible() {
-        if (sImeLookupFailed) {
-            return true;
-        }
         try {
             if (sImeHeight == null) {
                 Class<?> localServices = Class.forName("com.android.server.LocalServices");
@@ -58,9 +58,14 @@ final class SystemServer {
             }
             return (int) sImeHeight.invoke(sWmInternal, 0) > 0;
         } catch (Throwable t) {
-            sImeLookupFailed = true;
-            Log.w(ModuleMain.TAG, "IME visibility lookup failed; shortcuts stay stock", t);
-            return true;
+            // Retry on the next key; keep the OEM checks as the safety net in the meantime.
+            sImeHeight = null;
+            sWmInternal = null;
+            if (!sImeLookupWarned) {
+                sImeLookupWarned = true;
+                Log.w(ModuleMain.TAG, "IME visibility lookup failed; assuming no IME", t);
+            }
+            return false;
         }
     }
 

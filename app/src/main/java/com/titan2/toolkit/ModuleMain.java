@@ -13,6 +13,7 @@ import java.util.List;
 
 import io.github.libxposed.api.XposedInterface.Chain;
 import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 
 /**
@@ -20,6 +21,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
  *
  * <p>Feature 1: force the stock launcher workspace, Hotseat and All Apps to a 6-column grid.
  * <p>Feature 2: make OEM letter-key shortcuts work from any foreground app.
+ * <p>Feature 3: switch SystemUI to its built-in left/right split shade layout.
  */
 public final class ModuleMain extends XposedModule {
 
@@ -42,8 +44,9 @@ public final class ModuleMain extends XposedModule {
         String pkg = param.getPackageName();
         boolean launcher = Targets.LAUNCHERS.contains(pkg);
         boolean system = Targets.SYSTEM.equals(pkg);
+        boolean systemui = Targets.SYSTEMUI.equals(pkg);
         boolean settings = Targets.SETTINGS.equals(pkg);
-        if (!launcher && !system && !settings) {
+        if (!launcher && !system && !systemui && !settings) {
             return;
         }
         if (pkg.equals(mHookedPackage)) {
@@ -55,14 +58,92 @@ public final class ModuleMain extends XposedModule {
             } else if (system) {
                 RemoteConfig.warmUp(SystemServer.context());
                 ShortcutHooks.install(this, param.getClassLoader());
+                try {
+                    MiniModeHooks.install(this, param.getClassLoader());
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "mini mode replacement skipped", t);
+                }
+            } else if (systemui) {
+                // SystemUI 是普通 app 进程：必须用它的 application context 查 provider，
+                // SystemServer.context() 的 packageName 是 "android"，在 uid 10167 下会被 AMS 拒绝。
+                RemoteConfig.warmUp(SystemUIHooks.context());
+                // 真机：onPackageReady 发生在 classloader 创建过程中，传入的 cl 里还没有
+                // com.android.wm.shell.*（类在 MtkSystemUI.apk 的 classes2.dex），三处 hook 会
+                // ClassNotFoundException。安装推迟到 onPackageLoaded，那里拿得到完整 classloader。
             } else {
                 RemoteConfig.warmUp(SystemServer.context());
                 CloneHooks.install(this, pkg);
             }
-            mHookedPackage = pkg;
+            // SystemUI 交给 onPackageLoaded，别在这里标记已装，否则那一步会被跳过。
+            if (!systemui) {
+                mHookedPackage = pkg;
+            }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "failed to install hooks for " + pkg, t);
         }
+    }
+
+    /**
+     * SystemUI 的 wm_shell 类由 onPackageLoaded 之后才完整的 classloader 提供。
+     * onPackageReady 传入的 cl 在真机上会 ClassNotFoundException，所以安装放这里。
+     */
+    @Override
+    public void onPackageLoaded(PackageLoadedParam param) {
+        if (!Targets.SYSTEMUI.equals(param.getPackageName())
+                || Targets.SYSTEMUI.equals(mHookedPackage)) {
+            return;
+        }
+        ClassLoader cl = resolveSystemUiClassLoader(param.getDefaultClassLoader());
+        if (cl == null) {
+            log(Log.WARN, TAG, "no classloader with wm_shell classes, SystemUI hooks skipped");
+            return;
+        }
+        try {
+            RemoteConfig.warmUp(SystemUIHooks.context());
+            // 各 hook 相互独立：一个锚点缺失不能阻断其它安装。
+            try {
+                SystemUIHooks.install(this, cl);
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "split shade hook skipped", t);
+            }
+            SplitRatioHooks.install(this, cl);
+            try {
+                OffscreenTapHooks.install(this, cl);
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "tap-to-expand hook skipped", t);
+            }
+            try {
+                DividerTapHooks.install(this, cl);
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "divider single-tap switch hook skipped", t);
+            }
+            mHookedPackage = Targets.SYSTEMUI;
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "failed to install SystemUI hooks", t);
+        }
+    }
+
+    /** 挑一个真的能加载 wm_shell split 类的 classloader，而不是盲目用回调给的默认值。 */
+    private static ClassLoader resolveSystemUiClassLoader(ClassLoader preferred) {
+        ClassLoader appCl = null;
+        Context app = SystemUIHooks.context();
+        if (app != null) {
+            appCl = app.getClassLoader();
+        }
+        ClassLoader[] candidates = {preferred, appCl, ModuleMain.class.getClassLoader()};
+        for (ClassLoader cl : candidates) {
+            if (cl == null) {
+                continue;
+            }
+            try {
+                Class.forName("com.android.wm.shell.common.split.DividerSnapAlgorithm", false, cl);
+                Log.i(TAG, "resolved SystemUI classloader: " + cl);
+                return cl;
+            } catch (Throwable ignored) {
+                // try next
+            }
+        }
+        return null;
     }
 
     private void installLauncherGrid(ClassLoader cl, String pkg) throws Throwable {
@@ -74,6 +155,11 @@ public final class ModuleMain extends XposedModule {
         }
 
         LayoutGuard.install(this, cl, idp);
+        try {
+            AllAppsFolderHooks.install(this, cl, pkg);
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "All Apps folders skipped", t);
+        }
 
         List<Field> gridFields = new ArrayList<>();
         for (String name : GRID_FIELDS) {
@@ -166,7 +252,7 @@ public final class ModuleMain extends XposedModule {
         return args.isEmpty() ? null : args.get(0);
     }
 
-    private static Class<?> findClass(ClassLoader cl, String... names) {
+    static Class<?> findClass(ClassLoader cl, String... names) {
         for (String name : names) {
             try {
                 return Class.forName(name, false, cl);
@@ -177,7 +263,7 @@ public final class ModuleMain extends XposedModule {
         return null;
     }
 
-    private static Field findField(Class<?> cls, String name) {
+    static Field findField(Class<?> cls, String name) {
         for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
             try {
                 return c.getDeclaredField(name);
@@ -188,7 +274,7 @@ public final class ModuleMain extends XposedModule {
         return null;
     }
 
-    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
+    static Method findMethod(Class<?> cls, String name, Class<?>... params) {
         for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
             try {
                 return c.getDeclaredMethod(name, params);

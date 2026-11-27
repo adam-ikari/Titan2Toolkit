@@ -71,6 +71,68 @@ public class LayoutGuardTest {
         }
     }
 
+    @Test
+    public void customWidgetWithoutProviderIsNotRestored() throws Exception {
+        SQLiteDatabase live = open("launcher.db");
+        SQLiteDatabase backup = open("titan2_layout_backup.db");
+        createFavorites(live);
+        createFavorites(backup);
+
+        insertCustomWidget(backup, 4, 5, 0, -100, "", 0);
+
+        assertEquals(0, LayoutGuard.restoreMissingRows(live, backup, 4, 5, 4));
+
+        try (Cursor c = live.query("favorites", null, "_id=4", null, null, null, null)) {
+            assertFalse(c.moveToFirst());
+        }
+    }
+
+    @Test
+    public void restoredCustomWidgetKeepsIdAndRestoreFlags() throws Exception {
+        SQLiteDatabase live = open("launcher.db");
+        SQLiteDatabase backup = open("titan2_layout_backup.db");
+        createFavorites(live);
+        createFavorites(backup);
+
+        insertCustomWidget(backup, 5, 5, 0, -100, "com.example.custom/.Provider", 3);
+
+        assertEquals(1, LayoutGuard.restoreMissingRows(live, backup, 4, 5, 4));
+
+        try (Cursor c = live.query("favorites", null, "_id=5", null, null, null, null)) {
+            assertTrue(c.moveToFirst());
+            assertEquals(5, c.getInt(c.getColumnIndexOrThrow("itemType")));
+            assertEquals(-100, c.getInt(c.getColumnIndexOrThrow("appWidgetId")));
+            assertEquals(3, c.getInt(c.getColumnIndexOrThrow("restored")));
+            assertEquals("com.example.custom/.Provider",
+                    c.getString(c.getColumnIndexOrThrow("appWidgetProvider")));
+            assertEquals(1, c.getInt(c.getColumnIndexOrThrow("spanX")));
+            assertEquals(1, c.getInt(c.getColumnIndexOrThrow("spanY")));
+        }
+    }
+
+    @Test
+    public void restoredCustomWidgetClampsNonPositiveSpans() throws Exception {
+        SQLiteDatabase live = open("launcher.db");
+        SQLiteDatabase backup = open("titan2_layout_backup.db");
+        createFavorites(live);
+        createFavorites(backup);
+
+        insertCustomWidget(backup, 6, 5, 0, 0, 0, -100, "com.example.custom/.Provider", 0);
+
+        assertEquals(1, LayoutGuard.restoreMissingRows(live, backup, 4, 5, 4));
+
+        try (Cursor c = live.query("favorites", null, "_id=6", null, null, null, null)) {
+            assertTrue(c.moveToFirst());
+            assertEquals(5, c.getInt(c.getColumnIndexOrThrow("itemType")));
+            assertEquals(-100, c.getInt(c.getColumnIndexOrThrow("appWidgetId")));
+            assertEquals(0, c.getInt(c.getColumnIndexOrThrow("restored")));
+            assertEquals("com.example.custom/.Provider",
+                    c.getString(c.getColumnIndexOrThrow("appWidgetProvider")));
+            assertEquals(1, c.getInt(c.getColumnIndexOrThrow("spanX")));
+            assertEquals(1, c.getInt(c.getColumnIndexOrThrow("spanY")));
+        }
+    }
+
     private SQLiteDatabase open(String name) throws Exception {
         return SQLiteDatabase.openOrCreateDatabase(new File(tmp.getRoot(), name), null);
     }
@@ -106,5 +168,21 @@ public class LayoutGuardTest {
                         + "appWidgetId,appWidgetProvider,restored)"
                         + " VALUES (" + id + ",4,-100,0," + cellX + "," + cellY + ",1,1,"
                         + appWidgetId + ",'" + provider + "',0)");
+    }
+
+    private static void insertCustomWidget(SQLiteDatabase db, int id, int cellX, int cellY,
+                                           int appWidgetId, String provider, int restored) {
+        insertCustomWidget(db, id, cellX, cellY, 1, 1, appWidgetId, provider, restored);
+    }
+
+    private static void insertCustomWidget(SQLiteDatabase db, int id, int cellX, int cellY,
+                                           int spanX, int spanY, int appWidgetId,
+                                           String provider, int restored) {
+        db.execSQL("INSERT INTO favorites"
+                        + " (_id,itemType,container,screen,cellX,cellY,spanX,spanY,"
+                        + "appWidgetId,appWidgetProvider,restored)"
+                        + " VALUES (" + id + ",5,-100,0," + cellX + "," + cellY + ","
+                        + spanX + "," + spanY + "," + appWidgetId + ",'" + provider + "',"
+                        + restored + ")");
     }
 }

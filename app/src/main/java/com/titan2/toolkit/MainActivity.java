@@ -56,6 +56,16 @@ public final class MainActivity extends Activity {
                 R.string.feature_global_letter_shortcuts,
                 R.string.feature_global_letter_shortcuts_hint);
 
+        addSwitch(root, FeatureFlags.KEY_QS_NOTIFICATION_SPLIT,
+                FeatureFlags.DEFAULT_QS_NOTIFICATION_SPLIT,
+                R.string.feature_qs_notification_split,
+                R.string.feature_qs_notification_split_hint);
+
+        addSwitch(root, FeatureFlags.KEY_NINETY_TEN_SPLIT,
+                FeatureFlags.DEFAULT_NINETY_TEN_SPLIT,
+                R.string.feature_ninety_ten_split,
+                R.string.feature_ninety_ten_split_hint);
+
         addSwitch(root, FeatureFlags.KEY_EXPERIMENTAL_CLONE,
                 FeatureFlags.DEFAULT_EXPERIMENTAL_CLONE,
                 R.string.feature_experimental_clone,

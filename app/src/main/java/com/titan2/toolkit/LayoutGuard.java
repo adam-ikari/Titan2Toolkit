@@ -37,6 +37,7 @@ final class LayoutGuard {
     private static final int CONTAINER_HOTSEAT = -101;
 
     private static final int ITEM_TYPE_APPWIDGET = 4;
+    private static final int ITEM_TYPE_CUSTOM_APPWIDGET = 5;
     // LauncherAppWidgetInfo restore flags. A restored widget row must not keep the appWidgetId
     // from the snapshot: that host binding died with the row, and inflating the stale id shows
     // "Problem loading widget". Launcher3 only allocates and binds a fresh id for rows carrying
@@ -456,19 +457,18 @@ final class LayoutGuard {
      */
     static boolean repairRestoredWidget(ContentValues values, int id) {
         Integer itemType = values.getAsInteger("itemType");
-        if (itemType == null || itemType != ITEM_TYPE_APPWIDGET) {
+        if (itemType == null || (itemType != ITEM_TYPE_APPWIDGET
+                && itemType != ITEM_TYPE_CUSTOM_APPWIDGET)) {
             return true;
         }
         String provider = values.getAsString("appWidgetProvider");
         if (provider == null || ComponentName.unflattenFromString(provider) == null) {
-            // WorkspaceItemProcessor unflattenFromString(...)!! on this column, so a widget row
-            // without a usable provider would take the loader down.
+            // WorkspaceItemProcessor unflattenFromString(...)!! on this column for both widget
+            // types, so a row without a usable provider cannot be loaded.
             log(Log.WARN, "skipping widget row " + id + ": invalid appWidgetProvider=" + provider);
             return false;
         }
-        values.put("appWidgetId", -1);
-        values.put("restored", WIDGET_FLAG_ID_NOT_VALID | WIDGET_FLAG_PROVIDER_NOT_READY
-                | WIDGET_FLAG_UI_NOT_READY);
+        // processWidget applies the same size check to both widget types.
         Integer spanX = values.getAsInteger("spanX");
         Integer spanY = values.getAsInteger("spanY");
         if (spanX == null || spanX <= 0) {
@@ -477,6 +477,14 @@ final class LayoutGuard {
         if (spanY == null || spanY <= 0) {
             values.put("spanY", 1);
         }
+        // Custom widgets keep CUSTOM_WIDGET_ID (-100) and their restore flags: CustomWidgetManager
+        // rebuilds them from that id. Only regular widgets need a fresh AppWidgetHost binding.
+        if (itemType != ITEM_TYPE_APPWIDGET) {
+            return true;
+        }
+        values.put("appWidgetId", -1);
+        values.put("restored", WIDGET_FLAG_ID_NOT_VALID | WIDGET_FLAG_PROVIDER_NOT_READY
+                | WIDGET_FLAG_UI_NOT_READY);
         return true;
     }
 

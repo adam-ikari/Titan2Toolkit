@@ -5,70 +5,59 @@ category: decision
 status: active
 tags: [launcher, layout, guard, widget]
 created: "2026-11-13T17:17:02"
-updated: "2026-11-13T17:47:41"
+updated: "2026-11-20T16:41:51"
 ---
 
-<!-- compiled_truth -->
 <!-- compiled_truth -->
 ## 结论
 
 **“LayoutGuard 只备份/补回图标行”不成立。** 快照与补回都作用于整个 `favorites` 表，没有按 `itemType` 过滤；widget 行（`itemType=4` APPWIDGET、`5` CUSTOM_APPWIDGET）与图标走同一路径。
 
 证据：
-- `LayoutGuard.java:244`：`CREATE TABLE favorites_new AS SELECT * FROM src.favorites` —— 全表复制。
-- `LayoutGuard.java:399-402`：补回只按 `outsideNativeGrid(...)` 过滤（纯几何条件），不看 `itemType`。
-- `LayoutGuard.java:547-568`：`readRow` 拷贝游标的**所有列**，含 `appWidgetId`/`appWidgetProvider`/`spanX`/`spanY`/`options`/`restored`。
-- `LayoutGuard.java:444-451`：`placeOnWorkspace` 会把 `spanX/spanY` 夹到网格内。
+- `LayoutGuard.java`：快照复制整个 `favorites` 表。
+- 补回只按 `outsideNativeGrid(...)` 过滤（纯几何条件），不看 `itemType`。
+- `readRow` 拷贝游标的**所有列**，含 `appWidgetId`/`appWidgetProvider`/`spanX`/`spanY`/`options`/`restored`。
 
 ## 真正的 widget 风险（不是“没进备份”）
 
-1. **补回沿用旧 `appWidgetId`，不校验、不重绑。** 若该 id 已失效，AOSP `LauncherAppWidgetInfo` 会带 `FLAG_ID_NOT_VALID=1`，框架 `AppWidgetHostView` 显示 “Problem loading widget”。
-   - AOSP 证据：`ModelWriter.deleteItemsFromDatabase` 对 widget 调用 `holder.deleteAppWidgetId(info.appWidgetId)`（`ModelWriter.java:331`）。
-   - `restoreMissingRows` 只把备份行写回，没有 `AppWidgetHost`/`bindAppWidgetIdIfAllowed` 逻辑。
-2. **模块未激活期间。** stock 5 列加载时 `LoaderCursor.checkItemPlacement` 判越界 → `markDeleted("Item position overlap", RestoreError.OVERLAPPING_ITEM)`；`commitDeleted()` 直接删 DB 行。若此前/之后走了 `ModelWriter` 路径（provider 变更、用户移除），widget id 会被清理，DB 级补回无法恢复绑定。
-3. **行还在但被改小/移位。** stock 的 grid 迁移会改 `spanX/spanY/cellX/cellY`；补回时 `liveIds.contains(id)` 直接跳过，不会用备份里的原尺寸/位置覆盖 → 表现为“widget 没被保护/尺寸不对”。
-4. `markDeleted` hook 只拦 `errorType == "overlapping_item"`（`LayoutGuard.java:125-128`）；其他删除原因不拦。
+1. **补回沿用旧 `appWidgetId`，不校验、不重绑。** 若该 id 已失效，普通 widget 会显示 “Problem loading widget”。AOSP `ModelWriter.deleteItemsFromDatabase` 会调用 `holder.deleteAppWidgetId(info.appWidgetId)`，DB 级补回无法恢复绑定。
+2. **模块未激活期间。** stock 5 列加载时 `LoaderCursor.checkItemPlacement` 判越界 → `markDeleted("Item position overlap", RestoreError.OVERLAPPING_ITEM)`；`commitDeleted()` 直接删 DB 行。
+3. **行还在但被改小/移位。** stock 的 grid 迁移会改 `spanX/spanY/cellX/cellY`；补回时 `liveIds.contains(id)` 直接跳过，不会用备份里的原尺寸/位置覆盖。
+4. `markDeleted` hook 只拦 `errorType == "overlapping_item"`；其他删除原因不拦。
 
-## 表结构（AOSP LauncherSettings.Favorites）
+## 已实施的修复
 
-`itemType`（0 app / 2 folder / 4 appwidget / 5 custom appwidget / 6 deep shortcut）、`container`（-100 desktop / -101 hotseat）、`screen`/`cellX`/`cellY`/`spanX`/`spanY`、`appWidgetId`（INTEGER NOT NULL DEFAULT -1）、`appWidgetProvider`（TEXT，ComponentName flatten 字符串）、`restored`、`rank`、`options`、`intent`、`profileId`。
+`restoreMissingRows` 在插入前对 `itemType=4` 与 `5` 都调用 `repairRestoredWidget`，两类 widget 共用两项校验：
 
-补回时会被**覆盖**的列：`container`/`screen`/`cellX`/`cellY`；可能被**改动**的列：`spanX`/`spanY`；`appWidgetId` 原样保留（风险点）。
+- `appWidgetProvider` 必须可解析：空或非法直接跳过。AOSP `WorkspaceItemProcessor.processItem()` 对 4/5 都分发到 `processWidget()`，后者对 provider 做 `ComponentName.unflattenFromString(...)!!`；空 provider 抛异常并被 `catch(Exception)` 跳过该 widget。
+- `spanX/spanY <= 0` 夹到 1：`processWidget` 对 4/5 都执行同一尺寸校验，非正尺寸会 `markDeleted`。
 
-## 最小修复方案（待确认，未改代码）
+改写语义仍按类型区分：
 
-在 `restoreMissingRows` 的 `readRow` 之后、`insertOrThrow` 之前，对 `itemType==4||5`：
-1. 读 `appWidgetId`、`appWidgetProvider`；用 `AppWidgetManager.getAppWidgetInfo(id)` 判断是否有效。
-2. 无效则 `new AppWidgetHost(context, LauncherWidgetHolder.APPWIDGET_HOST_ID)`（AOSP 常量 = 1024）`allocateAppWidgetId()`，再 `AppWidgetManager.bindAppWidgetIdIfAllowed(newId, ComponentName.unflattenFromString(provider))`；成功则 `values.put("appWidgetId", newId)`。
-3. 绑定失败则跳过该行并 `log(WARN)`，避免写入必然坏掉的 widget。
-4. 可选（更小）：仅跳过 id 无效的 widget 行，避免 “Problem loading widget”，但等于放弃这些 widget。
+- `itemType=4`：丢弃快照里的 `appWidgetId`（写 `-1`），`restored` 写 `FLAG_ID_NOT_VALID|FLAG_PROVIDER_NOT_READY|FLAG_UI_NOT_READY`（1|2|4=7），让 `WidgetInflater` 重新 allocate+bind。
+- `itemType=5`（custom widget）：保留 `CUSTOM_WIDGET_ID`（-100）与 `restored` 原值，不写 -1/7；`CustomWidgetManager` 按该 id/provider 重建。
 
-## 验证
+AOSP 依据（`/tmp/l3`，Android main）：`WidgetInflater.inflateAppWidget` 在带 `FLAG_ID_NOT_VALID` 且未 `FLAG_ID_ALLOCATED` 时 allocate + bind；custom widget 走 `getLauncherAppWidgetInfo(id)` 分支，改写 id 会破坏语义。
 
-- 真机 DB：`adb shell su -c` 下查 `favorites` 的 `itemType IN (4,5)`，看 `appWidgetId`/`appWidgetProvider`/`spanX`/`spanY` 与备份表差异（设备无 sqlite3 时把 `launcher.db` 拷到 `/data/local/tmp` 再拉取）。
-- 日志：`adb logcat -s Titan2Toolkit`，确认 “restored N launcher item(s)” 与 widget 重绑日志。
-- 桌面：重新启用模块后 widget 正常加载，无 “Problem loading widget”。
+测试：`LayoutGuardTest`（Robolectric + 真实 SQLite，`@Config(sdk=35)`）5 项通过，覆盖普通 widget 重绑标记、空 provider 跳过、custom widget 空 provider 跳过、custom widget id/restored/provider/尺寸不变、custom widget 非正 span 夹到 1。
 
-## 待办
+## 次级缺口已修复（2026-11-20）
 
-- 设备当前离线（`adb devices` 空），真机 DB 对比未做；连上后补：备份表 vs live 表的 widget 行差异。
-- 方案确认后再改 `LayoutGuard.restoreMissingRows`。
+原先只对 `itemType=4` 夹取 `spanX/spanY <= 0`，custom widget 的非正尺寸会被 loader 删除；现已把夹取前置到 custom widget 提前返回之前，对所有 widget 行生效。provider 校验与尺寸夹取对所有 widget 行生效，`appWidgetId/restored` 改写仍只限 type=4。
 
+## 早期方案（未采用，历史证据）
 
+曾讨论通过 `AppWidgetManager` + `AppWidgetHost` 在补回时重新绑定 id；实际采用 DB-only 的“标记待重绑”方案，避免 Launcher3 未初始化时持有 host。
 
-## 已实施的修复（2026-11-13）
+## 验证与待办
 
-`restoreMissingRows` 在插入前对 `itemType=4` 的行调用 `repairRestoredWidget`：
+- 已做：`./gradlew :app:testDebugUnitTest --offline`、`./gradlew :app:assembleDebug --offline` 均通过；测试 XML 共 12 项，0 失败 / 0 错误（含其他 worker 的测试）。
+- 未做：真机 DB/日志对比；设备离线，未验证 widget 重绑动画、custom widget 实际加载与“Problem loading widget”是否消失。
 
-- 丢弃快照里的 `appWidgetId`（写 `-1`），不再复用可能已失效的 host 绑定。
-- `restored` 写 `FLAG_ID_NOT_VALID|FLAG_PROVIDER_NOT_READY|FLAG_UI_NOT_READY`（1|2|4=7）。
-- 保留 `appWidgetProvider`；provider 缺失/不可解析则跳过该行（Launcher3 `WorkspaceItemProcessor` 对该列做 `unflattenFromString(...)!!`，null 会崩 loader）。
-- `spanX/spanY <= 0` 夹到 1（`processWidget` 尺寸非法会删行）。
+## 相关
 
-AOSP 依据（`/tmp/l3`，Android main）：`WidgetInflater.inflateAppWidget` 在 `restoreStatus != RESTORE_COMPLETED` 时，若带 `FLAG_ID_NOT_VALID` 且未 `FLAG_ID_ALLOCATED`，会 `allocateAppWidgetId()` 取新 id + `bindAppWidgetIdIfAllowed`；绑定失败返回 `TYPE_PENDING`（`PendingAppWidgetHostView` 占位），成功写回 `RESTORE_COMPLETED`。provider 缺失走 `FLAG_PROVIDER_NOT_READY` 分支返回 pending，不删行、不形成补回循环。
-- `itemType=5`（custom widget）不动：其 id 是 `CUSTOM_WIDGET_ID`（-100）语义，由 `CustomWidgetManager` 按 provider 重建。
-
-测试：`app/src/test/java/com/titan2/toolkit/LayoutGuardTest.java`（Robolectric + 真实 SQLite，`@Config(sdk=35)`）构造 snapshot→删行→`restoreMissingRows`→断言补回行 `appWidgetId=-1`、`restored=7`、provider 保留、尺寸可解析；provider 空则拒绝补回。`./gradlew :app:testDebugUnitTest` 2/2 通过。
+- [[launcher-grid-hook]]
+- [[cross-process-feature-switches]]
 
 
 ## Timeline
@@ -107,4 +96,40 @@ AOSP 依据（`/tmp/l3`，Android main）：`WidgetInflater.inflateAppWidget` �
   kind: evidence
   summary: "Robolectric DB-only 测试通过：快照→删行→补回后 appWidgetId=-1、restored=7、provider/尺寸保留；provider 空被拒绝补回"
   source: LayoutGuardTest 2026-11-13
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:29:38
+  kind: evidence
+  summary: "核实 itemType=5 与 4 同样走 WorkspaceItemProcessor.processWidget；provider 空会在 unflattenFromString(...)!! 处抛异常并被 processItem 捕获、该 widget 行被跳过；LayoutGuard.repairRestoredWidget 旧代码对 type=5 直接返回 true，补回空 provider 行是真实缺口"
+  source: "/tmp/l3 WorkspaceItemProcessor.kt:94-114,438-439 + LayoutGuard.java"
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:29:38
+  kind: decision
+  summary: "provider 校验覆盖 itemType=4/5；custom widget 保留 appWidgetId=-100 与 restored 原值（不写 -1/7）；空/非法 provider 行跳过；新增 2 个 Robolectric DB 测试"
+  source: "本次修复 LayoutGuard.java / LayoutGuardTest.java"
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:30:18
+  kind: decision
+  summary: "更新到当前实现：4/5 都校验 provider，custom widget 保留 id/restored；记录未修复的 span 缺口"
+  source: "LayoutGuard.java + LayoutGuardTest.java + AOSP WorkspaceItemProcessor.kt 2026-11-20"
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:41:50
+  kind: evidence
+  summary: "RED 测试确认 custom widget spanX=spanY=0 补回后仍为 0；WorkspaceItemProcessor.processWidget 对 type=4/5 同样执行 span<=0 删除校验，属于同一根因"
+  source: "LayoutGuardTest.reducedCustomWidgetClampsNonPositiveSpans + /tmp/l3 WorkspaceItemProcessor.kt:447-455"
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:41:51
+  kind: decision
+  summary: "spanX/spanY<=0 夹到 1 前置到 custom widget 提前返回之前，对所有 widget 行生效；appWidgetId/restored 改写仍只限 type=4"
+  source: "本次修复 LayoutGuard.java / LayoutGuardTest.java 2026-11-20"
+  affects: [layout-guard-widgets]
+
+- time: 2026-11-20T16:41:51
+  kind: decision
+  summary: "次级缺口已修复：span 夹取对所有 widget 行生效；更新测试计数"
+  source: LayoutGuard.java / LayoutGuardTest.java 2026-11-20
   affects: [layout-guard-widgets]

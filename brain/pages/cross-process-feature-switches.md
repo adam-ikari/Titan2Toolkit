@@ -5,7 +5,7 @@ category: decision
 status: active
 tags: [config, provider, xposed]
 created: "2026-10-23T10:52:47"
-updated: "2026-10-23T11:40:41"
+updated: "2026-11-20T16:08:51"
 ---
 
 <!-- compiled_truth -->
@@ -58,3 +58,9 @@ updated: "2026-10-23T11:40:41"
   summary: "补充 system_server 的缓存读取与第二个功能开关"
   source: RemoteConfig/ConfigProvider/FeatureFlags
   affects: [cross-process-feature-switches]
+
+- time: 2026-11-20T16:08:51
+  kind: evidence
+  summary: "分栏开关 qs_notification_split 接入同一条 ContentProvider 链路；新增 SystemUI 进程同步读取"
+  source: SystemUIHooks/FeatureFlags/RemoteConfig
+  affects: [systemui-split-shade]

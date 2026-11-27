@@ -17,6 +17,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AllAppsFolderActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+
         <provider
             android:name=".ConfigProvider"
             android:authorities="com.titan2.toolkit.config"

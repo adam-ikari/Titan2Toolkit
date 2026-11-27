@@ -5,7 +5,7 @@ category: reference
 status: active
 tags: [titan2, firmware, download]
 created: "2026-11-12T23:57:07"
-updated: "2026-11-12T23:58:28"
+updated: "2026-11-23T21:56:12"
 ---
 
 <!-- compiled_truth -->
@@ -57,4 +57,10 @@ updated: "2026-11-12T23:58:28"
   kind: decision
   summary: "记录 Titan 2 国际版(TEE)固件来源、版本与本地存放路径"
   source: web search 2026-11-12
+  affects: [titan2-firmware]
+
+- time: 2026-11-23T21:56:12
+  kind: evidence
+  summary: "固件从/tmp/droid迁至/home/gem/firmware/titan2（11G，super_raw.img稀疏文件），AOSP源码迁至/home/gem/firmware/aosp16。新增环境变量TITAN2_FW/AOSP16_SRC/TITAN2_DEX（写入~/.bashrc），旧/tmp路径全部失效。反编译主产物：$TITAN2_DEX=sysuidex/c2.dump，已验证可读（switchSplitPosition在line 1622265附近、onLayoutSizeChanged在line 1618281）。"
+  source: "rsync迁移+source ~/.bashrc验证"
   affects: [titan2-firmware]
